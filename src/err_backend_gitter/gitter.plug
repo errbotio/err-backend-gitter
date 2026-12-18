@@ -5,3 +5,8 @@ Module = gitter
 [Documentation]
 Description = This is a backend implementation for gitter.im.
 
+[Python]
+Version = 3
+
+[Errbot]
+min = 6.1.0
