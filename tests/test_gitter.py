@@ -1,5 +1,6 @@
 import importlib.metadata
 import json
+import pickle
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -9,6 +10,7 @@ from errbot.backend_plugin_manager import BackendPluginManager
 from errbot.backends.base import AWAY, ONLINE, Message
 from errbot.bootstrap import CORE_BACKENDS
 from errbot.core import ErrBot
+from errbot.storage.shelf import ShelfStoragePlugin
 from errbot.utils import entry_point_plugins, find_roots
 
 from err_backend_gitter.gitter import (
@@ -226,6 +228,105 @@ class TestGitterModels:
         assert len(occupants) == 2
         assert all(isinstance(o, GitterRoomOccupant) for o in occupants)
         assert [o.nick for o in occupants] == ["errbot", "alice"]
+
+
+class TestIdentifierSerialization:
+    @pytest.mark.parametrize("protocol", [2, pickle.HIGHEST_PROTOCOL])
+    def test_pickle_roundtrip_person_room_and_occupants(self, protocol):
+        backend = _make_backend()
+        person = GitterPerson.build_from_json(ALICE_USER_JSON)
+        group_room = GitterRoom(backend, "room-group-1", "org/general", "org/general")
+        group_room._joined = True
+        dm_room = GitterRoom(backend, "room-dm-alice", "/alice", "Alice Example")
+        group_occ = GitterRoomOccupant.build_from_json(group_room, ALICE_USER_JSON)
+        dm_occ = GitterRoomOccupant.build_from_json(dm_room, ALICE_USER_JSON)
+
+        restored_person = pickle.loads(pickle.dumps(person, protocol=protocol))
+        assert restored_person == person
+        assert person == restored_person
+        assert str(restored_person) == str(person)
+        assert restored_person.idd == person.idd
+        assert restored_person.username == person.username
+        assert restored_person.displayName == person.displayName
+        assert restored_person.url == person.url
+        assert restored_person.avatarSmall == person.avatarSmall
+        assert restored_person.avatarMedium == person.avatarMedium
+        assert restored_person.person == person.person
+        assert restored_person.nick == person.nick
+        assert restored_person.fullname == person.fullname
+        assert restored_person.client == ""
+        assert restored_person.aclattr == person.aclattr
+
+        restored_room = pickle.loads(pickle.dumps(group_room, protocol=protocol))
+        assert group_room._backend is backend
+        assert restored_room._backend is None
+        assert restored_room == group_room
+        assert group_room == restored_room
+        assert str(restored_room) == "org/general"
+        assert restored_room.idd == "room-group-1"
+        assert restored_room.uri == "org/general"
+        assert restored_room.name == "org/general"
+        assert restored_room.joined is True
+        assert restored_room.exists is True
+        assert restored_room.aclattr == "org/general"
+
+        restored_group_occ = pickle.loads(pickle.dumps(group_occ, protocol=protocol))
+        assert restored_group_occ == group_occ
+        assert group_occ == restored_group_occ
+        assert str(restored_group_occ) == "alice@org/general"
+        assert restored_group_occ.person == "user-id-2"
+        assert restored_group_occ.nick == "alice"
+        assert restored_group_occ.fullname == "Alice Example"
+        assert restored_group_occ.aclattr == "alice"
+        assert isinstance(restored_group_occ.room, GitterRoom)
+        assert restored_group_occ.room == group_room
+        assert restored_group_occ.room._backend is None
+
+        restored_dm_occ = pickle.loads(pickle.dumps(dm_occ, protocol=protocol))
+        assert restored_dm_occ == dm_occ
+        assert dm_occ == restored_dm_occ
+        assert str(restored_dm_occ) == "alice"
+        assert restored_dm_occ.room == dm_room
+        assert restored_dm_occ.room._backend is None
+
+    def test_shelf_storage_roundtrip(self, tmp_path):
+        backend = _make_backend()
+        person = GitterPerson.build_from_json(ALICE_USER_JSON)
+        group_room = GitterRoom(backend, "room-group-1", "org/general", "org/general")
+        dm_room = GitterRoom(backend, "room-dm-alice", "/alice", "Alice Example")
+        group_occ = GitterRoomOccupant.build_from_json(group_room, ALICE_USER_JSON)
+        dm_occ = GitterRoomOccupant.build_from_json(dm_room, ALICE_USER_JSON)
+
+        storage_cfg = SimpleNamespace(BOT_DATA_DIR=str(tmp_path), STORAGE_CONFIG={})
+        storage = ShelfStoragePlugin(storage_cfg).open("identifier_compliance")
+        try:
+            storage.set("person", person)
+            storage.set("group_room", group_room)
+            storage.set("group_occ", group_occ)
+            storage.set("dm_occ", dm_occ)
+
+            loaded_person = storage.get("person")
+            loaded_room = storage.get("group_room")
+            loaded_group_occ = storage.get("group_occ")
+            loaded_dm_occ = storage.get("dm_occ")
+        finally:
+            storage.close()
+
+        assert loaded_person == person
+        assert loaded_room == group_room
+        assert loaded_room._backend is None
+        assert loaded_group_occ == group_occ
+        assert str(loaded_group_occ) == "alice@org/general"
+        assert loaded_group_occ.room == group_room
+        assert loaded_group_occ.room._backend is None
+        assert loaded_dm_occ == dm_occ
+        assert str(loaded_dm_occ) == "alice"
+        assert loaded_dm_occ.room == dm_room
+        assert loaded_dm_occ.room._backend is None
+
+        with patch.object(backend, "writeAPIRequest") as mock_write:
+            backend.send_message(Message(body="hello after unpickle", to=loaded_room))
+            mock_write.assert_called_once_with("rooms/room-group-1/chatMessages", {"text": "hello after unpickle"})
 
 
 class TestGitterRoomThread:

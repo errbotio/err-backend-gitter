@@ -229,6 +229,15 @@ class GitterRoom(Room):
     def __str__(self):
         return self.name or ""
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_backend", None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._backend = None
+
 
 class GitterRoomThread(threading.Thread):
     def __init__(self, room, backend):
